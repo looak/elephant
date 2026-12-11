@@ -217,6 +217,68 @@ TEST_F(FenParserFixture, Read_GivesNothingForAFenThatDoesNotRead)
 #endif
 }
 
+TEST_F(FenParserFixture, EmptyOrOnlySpaces_Rejected)
+{
+    Chessboard board;
+    EXPECT_FALSE(io::fen_parser::deserialize("", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("", board.editPosition()));
+    EXPECT_FALSE(io::fen_parser::deserialize(" ", board));
+    // four and six spaces split into as many empty fields as a FEN has, so the count alone lets them through.
+    EXPECT_FALSE(io::fen_parser::deserialize("    ", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("      ", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("    ", board.editPosition()));
+    EXPECT_FALSE(io::fen_parser::read("").has_value());
+    EXPECT_FALSE(io::fen_parser::read("     ").has_value());
+}
+
+TEST_F(FenParserFixture, NonAsciiByteInBoard_Rejected)
+{
+    Chessboard board;
+    // an e with an acute accent, two bytes in UTF-8 and both negative as a char, where the white e pawn goes.
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPP\xC3\xA9PPP/RNBQKBNR w KQkq - 0 1", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPP\xFFPPP/RNBQKBNR w KQkq - 0 1", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR \xFF KQkq - 0 1", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w \xFF - 0 1", board));
+}
+
+TEST_F(FenParserFixture, MissingTrailingFields_Rejected)
+{
+    Chessboard board;
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq", board));
+    // a halfmove clock without the move number.
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0", board));
+    // the move counters are optional as a pair.
+    EXPECT_TRUE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", board));
+}
+
+TEST_F(FenParserFixture, EmptyField_Rejected)
+{
+    Chessboard board;
+    // two spaces in a row leave an empty side to move, then an empty castling field.
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR  KQkq - 0 1", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w  - 0 1", board));
+}
+
+TEST_F(FenParserFixture, RanksPastTheBoard_Rejected)
+{
+    Chessboard board;
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNRR w KQkq - 0 1", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR9 w KQkq - 0 1", board));
+    EXPECT_FALSE(io::fen_parser::deserialize("9/9/9/9/9/9/9/k7K w - - 0 1", board));
+}
+
+TEST_F(FenParserFixture, EnPassantAtTheEndOfAView_ReadsNoFurther)
+{
+    // the view ends at the en passant square, the 7 after it would make e37 of the rank if the parser read on.
+    const std::string buffer("rnbqkbnr/pppp1ppp/8/8/3Pp3/8/PPP1PPPP/RNBQKBNR b KQkq d37");
+    const std::string_view fen(buffer.data(), buffer.size() - 1);
+    Chessboard board;
+    ASSERT_TRUE(io::fen_parser::deserialize(fen, board));
+    EXPECT_EQ(Square::D3, board.readPosition().enPassant().readSquare());
+}
+
 ////////////////////////////////////////////////////////////////
 
 }  // namespace ElephantTest
