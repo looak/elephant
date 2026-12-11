@@ -282,6 +282,8 @@ void MoveGenerator<us>::forEachErased(void (*onMove)(void*, PackedMove), void* c
 template<Set us>
 u32 MoveGenerator<us>::countAll() const {
     CountSink sink;
+    // a count always reaches the king, so the danger map is built here once and generateMoves reads it unchecked.
+    (void)m_checkInfo.danger(m_position.material());
     generateMoves<GenType::ALL>(sink, ~0ull);
     return sink.count;
 }
@@ -485,10 +487,14 @@ void MoveGenerator<us>::generateMoves(Sink& sink, u64 sources) const {
     if ((kingMask & sources) == 0)
         return;
 
-    {
-        const u64 legal = kingAttacks[kingSqr] & targets & ~m_checkInfo.danger();
-        emit(kingSqr, legal, kingId);
-    }
+    // The danger map is built on its first read and a king move is its only reader, so it isn't asked for without one:
+    // a captures batch has one only when the king stands next to an opponent piece, and the pv, tt or killer move of
+    // another piece never gets this far.
+    constexpr bool dangerBuilt = requires { Sink::bulk; };
+    if constexpr (dangerBuilt)
+        emit(kingSqr, kingAttacks[kingSqr] & targets & ~m_checkInfo.dangerBuilt(), kingId);
+    else if (const u64 kingTargets = kingAttacks[kingSqr] & targets)
+        emit(kingSqr, kingTargets & ~m_checkInfo.danger(material), kingId);
 
     if constexpr (quiets) {
         if (checkCount > 0)
@@ -501,17 +507,18 @@ void MoveGenerator<us>::generateMoves(Sink& sink, u64 sources) const {
             return;
 
         constexpr u32 rank = us == Set::WHITE ? 0 : 56;
+        const u64 danger = dangerBuilt ? m_checkInfo.dangerBuilt() : m_checkInfo.danger(material);
         // king side, f & g empty and not attacked.
         if (castling & 1) {
             const u64 path = (1ull << (rank + 5)) | (1ull << (rank + 6));
-            if ((occupancy & path) == 0 && (m_checkInfo.danger() & path) == 0)
+            if ((occupancy & path) == 0 && (danger & path) == 0)
                 sink(makeMove(kingSqr, rank + 6, static_cast<u16>(KING_CASTLE)), kingId);
         }
         // queen side, b, c & d empty, c & d not attacked.
         if (castling & 2) {
             const u64 path = (1ull << (rank + 1)) | (1ull << (rank + 2)) | (1ull << (rank + 3));
             const u64 kingPath = (1ull << (rank + 2)) | (1ull << (rank + 3));
-            if ((occupancy & path) == 0 && (m_checkInfo.danger() & kingPath) == 0)
+            if ((occupancy & path) == 0 && (danger & kingPath) == 0)
                 sink(makeMove(kingSqr, rank + 2, static_cast<u16>(QUEEN_CASTLE)), kingId);
         }
     }
