@@ -164,8 +164,11 @@ NodeResult Worker::searchMoves(Moves& moves, ThreadContext& context, NodeInputs 
             search_policies::TT::prefetch(context.tt, pos.hash());
         context.repetitions.push(pos.hash());
 
-        // the move is made, the piece stands on its target.
-        const ChessPiece movedPiece = pos.pieceAt(move.targetSqr());
+        // the move is made, the piece stands on its target. makeMove left it in the undo, the promoted piece for a
+        // promotion, so the board isn't read for it again.
+        const ChessPiece movedPiece = undoState.movedPiece;
+        ASSERT_MSG(movedPiece == pos.pieceAt(move.targetSqr()),
+                   "the undo's moved piece isn't the one on the target square.");
 
         if constexpr (search_policies::ContinuationHistoryPolicy::enabled)
             search_policies::ContinuationHistoryPolicy::recordContinuation(context.frame(node.ply), context.heuristics, movedPiece, move.targetSqr());
