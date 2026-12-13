@@ -4,9 +4,9 @@
 #include <charconv>
 #include <cstdlib>
 #include <exception>
-#include <list>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <elephant_gambit.hpp>
 #include <core/chessboard.hpp>
@@ -19,8 +19,8 @@
 namespace io {
 namespace fen_parser {
 namespace internals {
-std::list<std::string_view> tokenize(std::string_view s, char delim) {
-    std::list<std::string_view> tokens;
+std::vector<std::string_view> tokenize(std::string_view s, char delim) {
+    std::vector<std::string_view> tokens;
 
     while (true) {
         auto pos = s.find(delim);
@@ -40,6 +40,10 @@ std::list<std::string_view> tokenize(std::string_view s, char delim) {
 bool
 deserializeCastling(std::string_view castlingStr, PositionEditor position)
 {
+    // two spaces in a row leave an empty field.
+    if (castlingStr.empty())
+        return false;
+
     byte castlingState = 0x00;
     if (castlingStr[0] != '-') {
         for (char cstling : castlingStr) {
@@ -68,10 +72,12 @@ deserializeCastling(std::string_view castlingStr, PositionEditor position)
 
 bool deserializeBoard(std::string_view fen, PositionEditor position)
 {
-    std::list<std::string_view> ranks = internals::tokenize(fen, '/');
+    std::vector<std::string_view> ranks = internals::tokenize(fen, '/');
+    if (ranks.empty())
+        return false;
 
     // Handle case where the last rank may contain extra info (to move, castling, etc.)
-    std::list<std::string_view> lastRank = internals::tokenize(ranks.back(), ' ');
+    std::vector<std::string_view> lastRank = internals::tokenize(ranks.back(), ' ');
     if (lastRank.size() > 1) {
         ranks.pop_back();
         ranks.push_back(lastRank.front());
@@ -85,11 +91,20 @@ bool deserializeBoard(std::string_view fen, PositionEditor position)
         auto fileReader = ranks.back().begin();        
         while (fileReader != ranks.back().end()) {
 
-            if (std::isdigit(*fileReader)) {
+            // <cctype> is undefined for a negative char, which is what a byte past ASCII is where char is signed.
+            // No such byte is a piece or a count, and ChessPiece::fromString hands its char to <cctype> as it is.
+            const auto symbol = static_cast<unsigned char>(*fileReader);
+            if (symbol > 127)
+                return false;
+
+            if (std::isdigit(symbol)) {
                 byte steps = 0;
                 std::from_chars(&(*fileReader), &(*fileReader) + 1, steps);
                 THROW_EXPR(steps > 0, ephant::io_error, "Steps can't be less than zero and should never be in this situation.");
-                boardWriter += steps;                
+                // ranks aren't checked for their length, only that the eight of them stay on the board.
+                if (boardWriter.index() + steps > 64)
+                    return false;
+                boardWriter += steps;
             }
             else if (*fileReader == '/') {
                 ++boardWriter;
@@ -97,7 +112,7 @@ bool deserializeBoard(std::string_view fen, PositionEditor position)
             }
             else {
                 ChessPiece piece;
-                if (!piece.fromString(*fileReader))
+                if (boardWriter.end() || !piece.fromString(*fileReader))
                     return false;
 
                 position.placePiece(piece, boardWriter.square());
@@ -121,7 +136,10 @@ bool deserializeBoard(std::string_view fen, PositionEditor position)
 bool
 deserializeToPlay(std::string_view toPlayStr, Chessboard& outputBoard)
 {
-    char value = (char)std::tolower(toPlayStr[0]);
+    if (toPlayStr.empty())
+        return false;
+
+    char value = (char)std::tolower(static_cast<unsigned char>(toPlayStr[0]));
     bool whiteToMove;
     if (value == 'w')
         whiteToMove = true;
@@ -153,10 +171,15 @@ bool
 deserializeEnPassant(std::string_view enPassantStr, PositionEditor position, Set toPlay) {
     position.enPassant().clear();
     if (enPassantStr.size() > 1) {
-        THROW_EXPR(enPassantStr.size() == 2 && enPassantStr[0] >= 'a' && enPassantStr[0] <= 'h' && enPassantStr[1] >= '1'
-            && enPassantStr[1] <= '8', ephant::io_error, "fen_parser :: Invalid en passant square.");
+        const bool isSquare = enPassantStr.size() == 2 && enPassantStr[0] >= 'a' && enPassantStr[0] <= 'h'
+            && enPassantStr[1] >= '1' && enPassantStr[1] <= '8';
+        THROW_EXPR(isSquare, ephant::io_error, "fen_parser :: Invalid en passant square.");
+        // a build without exceptions doesn't throw above, and what follows makes a square out of anything.
+        if (!isSquare)
+            return false;
         byte file = checked_cast<byte>(enPassantStr[0] - 'a');
-        byte rank = checked_cast<byte>(std::atoi(&enPassantStr[1]) - 1);
+        // not atoi, the view isn't null terminated and atoi reads on past its end.
+        byte rank = checked_cast<byte>(enPassantStr[1] - '1');
         const Square epSqr = to_square(file, rank);
         // the pawn that double pushed stands one rank further from its own side than the en passant square.
         const Square pushedPawn = rank < 4 ? shift_north(epSqr) : shift_south(epSqr);
@@ -177,50 +200,30 @@ bool deserialize(std::string_view input, PositionEditor outPosition)
 
 bool deserialize(std::string_view input, Chessboard& outputBoard)
 {
-    std::list<std::string_view> tokens = internals::tokenize(input, ' ');
+    std::vector<std::string_view> tokens = internals::tokenize(input, ' ');
 
     chess::ClearBoard(outputBoard);
 
-    if (tokens.size() < 4 || tokens.size() > 6)
+    // board, side to move, castling & en passant, then either both move counters or neither.
+    if (tokens.size() != 4 && tokens.size() != 6)
         return false;
 
-    bool containsMoveCounts = false;
-    if (tokens.size() == 6)
-        containsMoveCounts = true;   
-
-    if (!deserializeBoard(tokens.front(), outputBoard.editPosition()))
+    if (!deserializeBoard(tokens[0], outputBoard.editPosition()))
         return false;
 
-    tokens.pop_front();
-
-    if (!deserializeToPlay(tokens.front(), outputBoard))
+    if (!deserializeToPlay(tokens[1], outputBoard))
         return false;
 
-    tokens.pop_front();
-
-    if (!deserializeCastling(tokens.front(), outputBoard.editPosition()))
+    if (!deserializeCastling(tokens[2], outputBoard.editPosition()))
         return false;
 
-    tokens.pop_front();
-
-    if (!deserializeEnPassant(tokens.front(), outputBoard.editPosition(), outputBoard.readToPlay()))
+    if (!deserializeEnPassant(tokens[3], outputBoard.editPosition(), outputBoard.readToPlay()))
         return false;
 
-    tokens.pop_front();
-
-    if (containsMoveCounts == true) {
-        byte halfmoveClock = parseCounter(tokens.front());
-        tokens.pop_front();
-
-        byte moveCount = parseCounter(tokens.front());
-        tokens.pop_front();
-
-        outputBoard.editState().halfmoveClock = halfmoveClock;
-        outputBoard.editState().moveCount = moveCount;
+    if (tokens.size() == 6) {
+        outputBoard.editState().halfmoveClock = parseCounter(tokens[4]);
+        outputBoard.editState().moveCount = parseCounter(tokens[5]);
     }
-
-    if (!tokens.empty())
-        return false;
 
     return true;
 }
